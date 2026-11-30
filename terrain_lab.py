@@ -117,16 +117,26 @@ class Terrain:
                     * abs(math.cos(math.radians(center_latitude)))
                 )
             else:
-                axes = dataset.crs.axis_info
-                if len(axes) < 2:
-                    raise ValueError("The GeoTIFF CRS must define horizontal units")
-                cell_width_m = abs(transform.a) * axes[0].unit_conversion_factor
-                cell_height_m = abs(transform.e) * axes[1].unit_conversion_factor
+                try:
+                    unit_to_m = dataset.crs.linear_units_factor[1]
+                except (AttributeError, IndexError, TypeError) as error:
+                    raise ValueError(
+                        "The GeoTIFF CRS must define horizontal linear units"
+                    ) from error
+                cell_width_m = abs(transform.a) * unit_to_m
+                cell_height_m = abs(transform.e) * unit_to_m
 
             masked = dataset.read(1, masked=True)
+            mask = masked.mask
+
+            def is_nodata(row: int, col: int) -> bool:
+                if getattr(mask, "ndim", 0) == 0:
+                    return bool(mask)
+                return bool(mask[row, col])
+
             elevations = tuple(
                 tuple(
-                    None if bool(masked.mask[row, col]) else float(masked[row, col])
+                    None if is_nodata(row, col) else float(masked[row, col])
                     for col in range(dataset.width)
                 )
                 for row in range(dataset.height)

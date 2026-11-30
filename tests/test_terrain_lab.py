@@ -1,4 +1,10 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+
+import numpy as np
+import rasterio
+from rasterio.transform import from_origin
 
 from terrain_lab import Terrain, genetic_annealing_route, route_summary, shortest_route
 
@@ -54,6 +60,34 @@ class TerrainLabTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "No traversable route"):
             shortest_route(blocked, (0, 0), (0, 2))
+
+    def test_geotiff_loader_reads_resolution_and_nodata(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "dem.tif"
+            with rasterio.open(
+                path,
+                "w",
+                driver="GTiff",
+                height=3,
+                width=3,
+                count=1,
+                dtype="float32",
+                crs="EPSG:32610",
+                transform=from_origin(500000, 4100000, 2, 2),
+                nodata=-9999,
+            ) as dataset:
+                dataset.write(
+                    np.array(
+                        [[0, 1, 2], [0, -9999, 2], [0, 1, 2]],
+                        dtype="float32",
+                    ),
+                    1,
+                )
+
+            terrain = Terrain.from_geotiff(path)
+            self.assertEqual(terrain.cell_width_m, 2.0)
+            self.assertEqual(terrain.cell_height_m, 2.0)
+            self.assertIsNone(terrain.elevations[1][1])
 
 
 if __name__ == "__main__":
