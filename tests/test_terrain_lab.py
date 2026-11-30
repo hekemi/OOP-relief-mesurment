@@ -52,6 +52,13 @@ class TerrainLabTests(unittest.TestCase):
         self.assertGreater(summary["calories_kcal"], 0)
         self.assertEqual(summary["cells_in_route"], 3)
 
+    def test_route_summary_rejects_non_finite_body_mass(self):
+        for mass in (0, float("nan"), float("inf")):
+            with self.subTest(mass=mass), self.assertRaisesRegex(
+                ValueError, "body_mass_kg must be positive"
+            ):
+                route_summary(self.terrain, [(0, 0)], mass)
+
     def test_unreachable_goal_is_reported(self):
         blocked = Terrain(
             elevations=((0.0, None, 0.0),),
@@ -88,6 +95,29 @@ class TerrainLabTests(unittest.TestCase):
             self.assertEqual(terrain.cell_width_m, 2.0)
             self.assertEqual(terrain.cell_height_m, 2.0)
             self.assertIsNone(terrain.elevations[1][1])
+
+    def test_geotiff_loader_treats_nan_as_nodata(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "nan-dem.tif"
+            with rasterio.open(
+                path,
+                "w",
+                driver="GTiff",
+                height=2,
+                width=2,
+                count=1,
+                dtype="float32",
+                crs="EPSG:32610",
+                transform=from_origin(500000, 4100000, 2, 2),
+            ) as dataset:
+                dataset.write(np.array([[0, np.nan], [0, 0]], dtype="float32"), 1)
+
+            terrain = Terrain.from_geotiff(path)
+            self.assertIsNone(terrain.elevations[0][1])
+            self.assertEqual(
+                shortest_route(terrain, (0, 0), (1, 1)),
+                [(0, 0), (1, 0), (1, 1)],
+            )
 
 
 if __name__ == "__main__":

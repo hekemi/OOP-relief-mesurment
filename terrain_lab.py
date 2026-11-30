@@ -28,8 +28,19 @@ class Terrain:
         width = len(self.elevations[0])
         if any(len(row) != width for row in self.elevations):
             raise ValueError("All rows in the elevation grid must have equal width")
-        if self.cell_width_m <= 0 or self.cell_height_m <= 0:
+        if (
+            not math.isfinite(self.cell_width_m)
+            or not math.isfinite(self.cell_height_m)
+            or self.cell_width_m <= 0
+            or self.cell_height_m <= 0
+        ):
             raise ValueError("Grid cell dimensions must be positive")
+        if any(
+            value is not None and not math.isfinite(value)
+            for row in self.elevations
+            for value in row
+        ):
+            raise ValueError("Elevation values must be finite or None")
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -134,9 +145,15 @@ class Terrain:
                     return bool(mask)
                 return bool(mask[row, col])
 
+            def elevation_at(row: int, col: int) -> float | None:
+                if is_nodata(row, col):
+                    return None
+                value = float(masked[row, col])
+                return value if math.isfinite(value) else None
+
             elevations = tuple(
                 tuple(
-                    None if is_nodata(row, col) else float(masked[row, col])
+                    elevation_at(row, col)
                     for col in range(dataset.width)
                 )
                 for row in range(dataset.height)
@@ -285,7 +302,7 @@ def genetic_annealing_route(
 def route_summary(
     terrain: Terrain, route: list[Cell], body_mass_kg: float
 ) -> dict[str, float | int]:
-    if body_mass_kg <= 0:
+    if not math.isfinite(body_mass_kg) or body_mass_kg <= 0:
         raise ValueError("body_mass_kg must be positive")
     elapsed = sum(
         terrain.edge_time_seconds(first, second)
