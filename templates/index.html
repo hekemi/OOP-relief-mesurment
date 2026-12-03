@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Маршрут по рельефу</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, system-ui, sans-serif;
+      color: #17212b;
+      background: #f2f5f7;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; padding: 36px 18px; }
+    main { max-width: 1080px; margin: auto; }
+    header { margin-bottom: 24px; }
+    .eyebrow {
+      color: #18785b;
+      font-size: .75rem;
+      font-weight: 750;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    h1 {
+      margin: 8px 0;
+      font-size: clamp(1.8rem, 4vw, 2.7rem);
+      letter-spacing: -.04em;
+    }
+    header p { margin: 0; max-width: 660px; color: #5b6872; line-height: 1.6; }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(270px, 350px) 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    .card {
+      padding: 22px;
+      background: white;
+      border: 1px solid #e0e6e9;
+      border-radius: 16px;
+      box-shadow: 0 8px 24px #2437460a;
+    }
+    h2 { margin: 0 0 18px; font-size: 1.05rem; }
+    label {
+      display: block;
+      margin: 14px 0 6px;
+      color: #43515c;
+      font-size: .85rem;
+      font-weight: 650;
+    }
+    input, select {
+      width: 100%;
+      min-height: 42px;
+      padding: 9px 11px;
+      border: 1px solid #ccd5da;
+      border-radius: 8px;
+      background: #fff;
+      color: inherit;
+      font: inherit;
+    }
+    input[type=file] { min-height: auto; padding: 10px; background: #f8fafb; }
+    .grid-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+    .hint { margin: 6px 0 0; color: #71808a; font-size: .78rem; line-height: 1.45; }
+    button {
+      width: 100%;
+      margin-top: 20px;
+      min-height: 44px;
+      border: 0;
+      border-radius: 8px;
+      background: #16785b;
+      color: white;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.secondary {
+      width: auto;
+      margin: 10px 0 0;
+      padding: 8px 11px;
+      min-height: 38px;
+      background: #e8f2ee;
+      color: #17684f;
+      font-size: .85rem;
+    }
+    button:disabled { opacity: .6; cursor: wait; }
+    .selection-modes { display: flex; gap: 8px; margin-top: 12px; }
+    .selection-modes button { width: auto; margin: 0; padding: 8px 10px; min-height: 36px; background: #e9eef0; color: #52616a; font-size: .82rem; }
+    .selection-modes button.active { background: #17684f; color: white; }
+    .message { min-height: 24px; margin: 12px 0 0; color: #52616a; font-size: .88rem; }
+    .message.error { color: #bd3030; }
+    .metrics { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 18px; }
+    .metrics.hidden { display: none; }
+    .metric { padding: 13px; border-radius: 10px; background: #f4f8f6; }
+    .metric span { display: block; color: #64736d; font-size: .78rem; }
+    .metric strong { display: block; margin-top: 4px; font-size: 1.15rem; }
+    .map {
+      width: 100%;
+      height: 380px;
+      border: 1px solid #e1e7e9;
+      border-radius: 12px;
+      background-color: #f8faf9;
+      background-image: linear-gradient(#e9efec 1px, transparent 1px), linear-gradient(90deg, #e9efec 1px, transparent 1px);
+      background-size: 32px 32px;
+      display: block;
+      cursor: crosshair;
+    }
+    .map-hint { margin: 0 0 10px; color: #71808a; font-size: .84rem; }
+    .map-legend { display: flex; gap: 16px; margin-top: 10px; color: #65736e; font-size: .8rem; }
+    .dot { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 50%; }
+    #download { display: inline-block; margin-top: 14px; color: #16785b; font-size: .88rem; font-weight: 700; }
+    @media (max-width: 760px) {
+      body { padding: 22px 12px; }
+      .layout { grid-template-columns: 1fr; }
+      .map { height: 300px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">Лабораторная работа · анализ рельефа</div>
+    <h1>Построение маршрута</h1>
+    <p>Загрузите цифровую модель рельефа, задайте начальную и конечную ячейки — система найдёт путь с минимальным временем прохождения.</p>
+  </header>
+  <div class="layout">
+    <section class="card">
+      <h2>Параметры расчёта</h2>
+      <form id="route-form">
+        <label for="dem">Цифровая модель рельефа</label>
+        <input id="dem" name="dem" type="file" accept=".tif,.tiff">
+        <p class="hint">Файл GeoTIFF с заданной системой координат, до 256 МБ.</p>
+        <button id="sample-button" class="secondary" type="button">Загрузить пример: Эльбрус</button>
+        <a class="hint" href="/sample-dem">Скачать GeoTIFF примера</a>
+        <div class="grid-fields">
+          <div>
+            <label for="start">Старт: строка, столбец</label>
+            <input id="start" name="start" value="0,0" required>
+          </div>
+          <div>
+            <label for="goal">Финиш: строка, столбец</label>
+            <input id="goal" name="goal" value="10,10" required>
+          </div>
+        </div>
+        <div class="selection-modes" aria-label="Выбор точки на карте">
+          <button id="select-start" class="active" type="button">Выбрать старт</button>
+          <button id="select-goal" type="button">Выбрать финиш</button>
+        </div>
+        <p class="hint">Нажмите на изображение рельефа, чтобы поставить выбранную точку.</p>
+        <label for="mass">Масса человека, кг</label>
+        <input id="mass" name="mass" type="number" min="0.1" step="any" value="70" required>
+        <label for="method">Алгоритм поиска</label>
+        <select id="method" name="method">
+          <option value="dijkstra">Дейкстра — точный поиск</option>
+          <option value="genetic-annealing">Генетический алгоритм + отжиг</option>
+        </select>
+        <label for="seed">Seed для генетического алгоритма</label>
+        <input id="seed" name="seed" type="number" step="1" placeholder="Необязательно">
+        <button id="submit" type="submit" disabled>Найти маршрут</button>
+        <p id="message" class="message" role="status">Выберите GeoTIFF и задайте ячейки.</p>
+      </form>
+    </section>
+    <section class="card result">
+      <h2>Рельеф и маршрут <span id="shape"></span></h2>
+      <p id="map-hint" class="map-hint">Загрузите GeoTIFF или выберите пример, чтобы увидеть рельеф.</p>
+      <div class="metrics hidden" id="metrics">
+        <div class="metric"><span>Расстояние</span><strong id="distance"></strong></div>
+        <div class="metric"><span>Время в пути</span><strong id="time"></strong></div>
+        <div class="metric"><span>Расход энергии</span><strong id="calories"></strong></div>
+        <div class="metric"><span>Ячеек в маршруте</span><strong id="cells"></strong></div>
+      </div>
+      <canvas class="map" id="map" aria-label="Рельеф: нажмите, чтобы выбрать старт или финиш"></canvas>
+      <div class="map-legend">
+        <span><i class="dot" style="background:#218838"></i>Старт</span>
+        <span><i class="dot" style="background:#c82333"></i>Финиш</span>
+      </div>
+      <a id="download" href="#" download="route.csv">Скачать маршрут CSV</a>
+    </section>
+  </div>
+</main>
+<script>
+const form = document.querySelector("#route-form");
+const button = document.querySelector("#submit");
+const message = document.querySelector("#message");
+const demInput = document.querySelector("#dem");
+const mapCanvas = document.querySelector("#map");
+const mapHint = document.querySelector("#map-hint");
+const metrics = document.querySelector("#metrics");
+const startInput = document.querySelector("#start");
+const goalInput = document.querySelector("#goal");
+let terrainPreview = null;
+let routePayload = null;
+let selectedPoint = "start";
+let useSample = false;
+
+document.querySelector("#sample-button").addEventListener("click", () => {
+  useSample = true;
+  demInput.value = "";
+  loadPreview(null, true);
+});
+demInput.addEventListener("change", () => {
+  const file = demInput.files[0];
+  if (!file) return;
+  useSample = false;
+  loadPreview(file, false);
+});
+document.querySelector("#select-start").addEventListener("click", () => setSelectedPoint("start"));
+document.querySelector("#select-goal").addEventListener("click", () => setSelectedPoint("goal"));
+startInput.addEventListener("change", clearRouteOverlay);
+goalInput.addEventListener("change", clearRouteOverlay);
+
+function setSelectedPoint(point) {
+  selectedPoint = point;
+  document.querySelector("#select-start").classList.toggle("active", point === "start");
+  document.querySelector("#select-goal").classList.toggle("active", point === "goal");
+  mapHint.textContent = `Кликните по рельефу, чтобы выбрать ${point === "start" ? "старт" : "финиш"}.`;
+}
+
+async function loadPreview(file, sample) {
+  const data = new FormData();
+  if (sample) data.set("sample", "true");
+  else data.set("dem", file);
+  button.disabled = true;
+  terrainPreview = null;
+  routePayload = null;
+  metrics.classList.add("hidden");
+  message.className = "message";
+  message.textContent = "Загружаю и подготавливаю изображение рельефа…";
+  mapHint.textContent = "Подготовка превью…";
+  const ctx = mapCanvas.getContext("2d");
+  ctx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+  try {
+    const response = await fetch("/api/preview", { method: "POST", body: data });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Не удалось загрузить рельеф.");
+    terrainPreview = payload;
+    drawMap();
+    button.disabled = false;
+    message.textContent = "Рельеф готов. Выберите старт и финиш кликом по изображению.";
+    mapHint.textContent = `Сетка ${payload.grid_shape[0]} × ${payload.grid_shape[1]} · выберите ${selectedPoint === "start" ? "стартовую" : "конечную"} точку на карте.`;
+  } catch (error) {
+    message.className = "message error";
+    message.textContent = error.message;
+    mapHint.textContent = "Не удалось загрузить рельеф.";
+  }
+}
+
+function mapGeometry(width, height) {
+  const [rows, cols] = terrainPreview.grid_shape;
+  const scale = Math.min(width / cols, height / rows);
+  const drawWidth = cols * scale;
+  const drawHeight = rows * scale;
+  return {
+    x: (width - drawWidth) / 2,
+    y: (height - drawHeight) / 2,
+    width: drawWidth,
+    height: drawHeight,
+    rows,
+    cols,
+  };
+}
+
+function colorForElevation(value) {
+  if (value === null) return [205, 215, 216];
+  const span = terrainPreview.max_elevation - terrainPreview.min_elevation;
+  const level = span === 0 ? 0.5 : Math.max(0, Math.min(1, (value - terrainPreview.min_elevation) / span));
+  const stops = [
+    [0, [35, 91, 63]],
+    [0.28, [105, 145, 84]],
+    [0.52, [190, 177, 115]],
+    [0.76, [130, 125, 117]],
+    [1, [245, 247, 244]],
+  ];
+  let index = 0;
+  while (index < stops.length - 2 && level > stops[index + 1][0]) index++;
+  const [fromLevel, fromColor] = stops[index];
+  const [toLevel, toColor] = stops[index + 1];
+  const fraction = (level - fromLevel) / (toLevel - fromLevel);
+  return fromColor.map((channel, i) => Math.round(channel + (toColor[i] - channel) * fraction));
+}
+
+function cellPoint(ctx, cell, geometry) {
+  const [row, col] = cell;
+  return [
+    geometry.x + col / Math.max(1, geometry.cols - 1) * geometry.width,
+    geometry.y + row / Math.max(1, geometry.rows - 1) * geometry.height,
+  ];
+}
+
+function drawMap() {
+  if (!terrainPreview) return;
+  const bounds = mapCanvas.getBoundingClientRect();
+  const pixelRatio = window.devicePixelRatio || 1;
+  mapCanvas.width = Math.max(1, Math.round(bounds.width * pixelRatio));
+  mapCanvas.height = Math.max(1, Math.round(bounds.height * pixelRatio));
+  const ctx = mapCanvas.getContext("2d");
+  ctx.scale(pixelRatio, pixelRatio);
+  const previewRows = terrainPreview.preview.length;
+  const previewCols = terrainPreview.preview[0].length;
+  const source = document.createElement("canvas");
+  source.width = previewCols;
+  source.height = previewRows;
+  const sourceCtx = source.getContext("2d");
+  const image = sourceCtx.createImageData(previewCols, previewRows);
+  terrainPreview.preview.forEach((row, rowIndex) => row.forEach((value, colIndex) => {
+    const offset = (rowIndex * previewCols + colIndex) * 4;
+    const color = colorForElevation(value);
+    image.data[offset] = color[0];
+    image.data[offset + 1] = color[1];
+    image.data[offset + 2] = color[2];
+    image.data[offset + 3] = 255;
+  }));
+  sourceCtx.putImageData(image, 0, 0);
+  const geometry = mapGeometry(bounds.width, bounds.height);
+  ctx.drawImage(source, geometry.x, geometry.y, geometry.width, geometry.height);
+
+  if (routePayload) {
+    const route = routePayload.route;
+    const stride = Math.max(1, Math.ceil(route.length / 3000));
+    ctx.beginPath();
+    route.forEach(([row, col], index) => {
+      if (index % stride && index !== route.length - 1) return;
+      const [x, y] = cellPoint(ctx, [row, col], geometry);
+      if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "#1769aa";
+    ctx.lineWidth = 3;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+  }
+  drawPoint(ctx, startInput.value, "#218838", geometry);
+  drawPoint(ctx, goalInput.value, "#c82333", geometry);
+}
+
+function drawPoint(ctx, value, color, geometry) {
+  const cell = value.split(",").map((part) => Number(part.trim()));
+  if (cell.length !== 2 || !cell.every(Number.isInteger)) return;
+  if (cell[0] < 0 || cell[0] >= geometry.rows ||
+      cell[1] < 0 || cell[1] >= geometry.cols) return;
+  const [x, y] = cellPoint(ctx, cell, geometry);
+  ctx.beginPath();
+  ctx.arc(x, y, 6, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.strokeStyle = "white";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function clearRouteOverlay() {
+  routePayload = null;
+  metrics.classList.add("hidden");
+  if (terrainPreview) drawMap();
+}
+
+mapCanvas.addEventListener("click", (event) => {
+  if (!terrainPreview) return;
+  const bounds = mapCanvas.getBoundingClientRect();
+  const geometry = mapGeometry(bounds.width, bounds.height);
+  const x = event.clientX - bounds.left;
+  const y = event.clientY - bounds.top;
+  if (x < geometry.x || x > geometry.x + geometry.width ||
+      y < geometry.y || y > geometry.y + geometry.height) return;
+  const col = Math.round((x - geometry.x) / geometry.width * (geometry.cols - 1));
+  const row = Math.round((y - geometry.y) / geometry.height * (geometry.rows - 1));
+  const input = selectedPoint === "start" ? startInput : goalInput;
+  input.value = `${row},${col}`;
+  clearRouteOverlay();
+  mapHint.textContent = `${selectedPoint === "start" ? "Старт" : "Финиш"}: ${row},${col}. Выберите ${selectedPoint === "start" ? "финиш" : "старт"} или запускайте расчёт.`;
+});
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!terrainPreview) return;
+  const data = new FormData(form);
+  if (useSample) {
+    data.delete("dem");
+    data.set("sample", "true");
+  }
+  button.disabled = true;
+  message.className = "message";
+  message.textContent = "Загружаю модель и рассчитываю маршрут…";
+  try {
+    const response = await fetch("/api/route", { method: "POST", body: data });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Не удалось построить маршрут.");
+    routePayload = payload;
+    document.querySelector("#shape").textContent = `· ${payload.grid_shape[0]} × ${payload.grid_shape[1]}`;
+    document.querySelector("#distance").textContent = `${(payload.distance_m / 1000).toFixed(2)} км`;
+    const total = Math.round(payload.time_seconds);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = total % 60;
+    document.querySelector("#time").textContent = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+    document.querySelector("#calories").textContent = `${payload.calories_kcal.toFixed(1)} ккал`;
+    document.querySelector("#cells").textContent = payload.cells_in_route.toLocaleString("ru-RU");
+    drawMap();
+    const csv = ["row,col,elevation_m", ...payload.route.map(([row, col, elevation]) => `${row},${col},${elevation ?? ""}`)].join("\n");
+    const link = document.querySelector("#download");
+    if (link.dataset.url) URL.revokeObjectURL(link.dataset.url);
+    link.dataset.url = URL.createObjectURL(new Blob(["\ufeff" + csv], {type: "text/csv;charset=utf-8"}));
+    link.href = link.dataset.url;
+    metrics.classList.remove("hidden");
+    message.textContent = `Маршрут найден методом ${payload.method}.`;
+  } catch (error) {
+    message.className = "message error";
+    message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
