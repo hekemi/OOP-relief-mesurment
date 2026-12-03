@@ -13,17 +13,21 @@ from pathlib import Path
 from typing import TypeAlias
 
 Cell: TypeAlias = tuple[int, int]
+# Средний радиус Земли используется для приблизительного перевода градусов в метры.
 EARTH_RADIUS_M = 6_371_000.0
+# В формуле Тоблера наибольшая скорость равна 6 км/ч; значение нужно для A*.
 MAX_WALKING_SPEED_MPS = 6.0 / 3.6
 
 
 @dataclass(frozen=True)
 class Terrain:
+    # None обозначает NoData: через такую ячейку нельзя прокладывать маршрут.
     elevations: tuple[tuple[float | None, ...], ...]
     cell_width_m: float
     cell_height_m: float
 
     def __post_init__(self) -> None:
+        # Проверяем форму сетки и размеры ячейки один раз при создании модели.
         if not self.elevations or not self.elevations[0]:
             raise ValueError("The elevation grid cannot be empty")
         width = len(self.elevations[0])
@@ -59,6 +63,7 @@ class Terrain:
     def neighbors(self, cell: Cell) -> list[Cell]:
         row, col = cell
         result = []
+        # Сетка восьмисвязная: доступны прямые и диагональные переходы.
         for row_step in (-1, 0, 1):
             for col_step in (-1, 0, 1):
                 if row_step == col_step == 0:
@@ -66,6 +71,8 @@ class Terrain:
                 neighbor = (row + row_step, col + col_step)
                 if not self.valid(neighbor):
                     continue
+                # Диагональ через угол двух недоступных ячеек запрещена:
+                # иначе маршрут смог бы пересекать препятствия по диагонали.
                 if row_step and col_step:
                     if not self.valid((row + row_step, col)) or not self.valid(
                         (row, col + col_step)
@@ -84,11 +91,14 @@ class Terrain:
         start_elevation = self.elevations[first[0]][first[1]]
         end_elevation = self.elevations[second[0]][second[1]]
         assert start_elevation is not None and end_elevation is not None
+        # Уклон задаётся отношением перепада высот к горизонтальной длине шага.
         grade = (end_elevation - start_elevation) / distance
+        # Формула Тоблера оценивает скорость в зависимости от уклона (включая знак).
         speed_kmh = 6.0 * math.exp(-3.5 * abs(grade + 0.05))
         return 3.6 * distance / speed_kmh
 
     def edge_calories(self, first: Cell, second: Cell, mass_kg: float) -> float:
+        # Это отдельная учебная оценка расхода энергии, не физическая величина mgh.
         distance_km = self.edge_distance_m(first, second) / 1000.0
         start_elevation = self.elevations[first[0]][first[1]]
         end_elevation = self.elevations[second[0]][second[1]]
@@ -119,6 +129,8 @@ class Terrain:
                 raise ValueError("Rotated GeoTIFF grids are not supported")
 
             if dataset.crs.is_geographic:
+                # В географической CRS размер пикселя задан в градусах.
+                # Долготный размер зависит от широты, поэтому используем центр растра.
                 center_latitude = transform.f + transform.e * dataset.height / 2
                 cell_height_m = abs(transform.e) * math.pi / 180 * EARTH_RADIUS_M
                 cell_width_m = (
@@ -129,6 +141,7 @@ class Terrain:
                     * abs(math.cos(math.radians(center_latitude)))
                 )
             else:
+                # Для проецированной CRS переводим её линейные единицы в метры.
                 try:
                     unit_to_m = dataset.crs.linear_units_factor[1]
                 except (AttributeError, IndexError, TypeError) as error:
@@ -163,13 +176,15 @@ class Terrain:
 
 
 def shortest_route(terrain: Terrain, start: Cell, goal: Cell) -> list[Cell]:
-    """Find a minimum-time route with A* and an admissible distance heuristic."""
+    # A* находит точный минимум времени, если эвристика не завышает остаточную стоимость.
     _validate_endpoints(terrain, start, goal)
     if start == goal:
         return [start]
 
+    # g(n) — фактически затраченное время; previous нужен для обратного восстановления пути.
     elapsed_times = {start: 0.0}
     previous: dict[Cell, Cell] = {}
+    # В очереди храним (f=g+h, g, ячейка); сначала рассматриваем наименьшую оценку.
     queue = [(terrain.edge_distance_m(start, goal) / MAX_WALKING_SPEED_MPS, 0.0, start)]
 
     while queue:
@@ -179,10 +194,13 @@ def shortest_route(terrain: Terrain, start: Cell, goal: Cell) -> list[Cell]:
         if cell == goal:
             break
         for neighbor in terrain.neighbors(cell):
+            # Стоимость ребра — время шага по расстоянию и уклону.
             candidate = elapsed + terrain.edge_time_seconds(cell, neighbor)
             if candidate < elapsed_times.get(neighbor, math.inf):
                 elapsed_times[neighbor] = candidate
                 previous[neighbor] = cell
+                # h(n)=прямая дистанция/6 км/ч: реальный путь не короче,
+                # а модель Тоблера не позволяет двигаться быстрее этой скорости.
                 estimate = (
                     terrain.edge_distance_m(neighbor, goal)
                     / MAX_WALKING_SPEED_MPS
@@ -191,6 +209,7 @@ def shortest_route(terrain: Terrain, start: Cell, goal: Cell) -> list[Cell]:
 
     if goal not in elapsed_times:
         raise ValueError("No traversable route connects start and goal")
+    # Идём от финиша к старту по predecessor-ссылкам и разворачиваем список.
     route = [goal]
     while route[-1] != start:
         route.append(previous[route[-1]])
@@ -207,7 +226,8 @@ def genetic_annealing_route(
     annealing_steps: int = 20,
     seed: int | None = None,
 ) -> list[Cell]:
-    """Optimize waypoint routes with genetic search and simulated annealing."""
+    # Гибрид: сначала генетический поиск по популяции, затем отжиг лучшего результата.
+    # Гены здесь — упорядоченные промежуточные точки, а не все ячейки маршрута.
     _validate_endpoints(terrain, start, goal)
     if population_size < 4:
         raise ValueError("population_size must be at least 4")
@@ -218,6 +238,8 @@ def genetic_annealing_route(
 
     rng = random.Random(seed)
     rows, cols = terrain.shape
+    # Ограничиваем поиск областью вокруг отрезка старт—финиш, чтобы случайные точки
+    # не оказывались далеко за пределами разумной области маршрутизации.
     margin = max(2, max(rows, cols) // 4)
     min_row = max(0, min(start[0], goal[0]) - margin)
     max_row = min(rows - 1, max(start[0], goal[0]) + margin)
@@ -227,6 +249,7 @@ def genetic_annealing_route(
     fitness_cache: dict[tuple[Cell, ...], float] = {}
 
     def raster_line(first: Cell, second: Cell) -> list[Cell]:
+        # Алгоритм Брезенхэма переводит прямой отрезок между генами в клетки сетки.
         row, col = first
         goal_row, goal_col = second
         delta_row, delta_col = abs(goal_row - row), abs(goal_col - col)
@@ -246,6 +269,8 @@ def genetic_annealing_route(
         return cells
 
     def decode(waypoints: tuple[Cell, ...]) -> list[Cell] | None:
+        # Геном превращается в полный путь: соединяем контрольные точки отрезками.
+        # Недопустимый сегмент получает бесконечную стоимость и не участвует в отборе.
         if waypoints not in route_cache:
             route: list[Cell] = []
             checkpoints = (start, *waypoints, goal)
@@ -260,6 +285,7 @@ def genetic_annealing_route(
         return route_cache[waypoints]
 
     def fitness(waypoints: tuple[Cell, ...]) -> float:
+        # Целевая функция — полное время прохождения декодированного маршрута.
         if waypoints not in fitness_cache:
             route = decode(waypoints)
             fitness_cache[waypoints] = (
@@ -273,6 +299,7 @@ def genetic_annealing_route(
         return fitness_cache[waypoints]
 
     def random_waypoint(existing: tuple[Cell, ...]) -> Cell | None:
+        # Подбираем допустимую ячейку с высотой, не совпадающую с генами и концами.
         for _ in range(100):
             candidate = (
                 rng.randint(min_row, max_row),
@@ -287,6 +314,7 @@ def genetic_annealing_route(
         return None
 
     def random_genome() -> tuple[Cell, ...]:
+        # Начальная популяция содержит геномы с разным числом промежуточных точек.
         waypoints: list[Cell] = []
         for _ in range(rng.randint(1, 3)):
             candidate = random_waypoint(tuple(waypoints))
@@ -296,6 +324,7 @@ def genetic_annealing_route(
         return tuple(waypoints)
 
     def mutate(waypoints: tuple[Cell, ...]) -> tuple[Cell, ...]:
+        # Мутация меняет состав генов: добавляет, заменяет или удаляет waypoint.
         changed = list(waypoints)
         operation = rng.choice(("insert", "replace", "remove"))
         if operation == "insert" and len(changed) < 5:
@@ -310,9 +339,12 @@ def genetic_annealing_route(
             changed.pop(rng.randrange(len(changed)))
         return tuple(changed)
 
+    # Пустой геном задаёт прямой путь и служит простым исходным кандидатом.
     population = [()] + [random_genome() for _ in range(population_size - 1)]
 
     for _ in range(generations):
+        # Генетический этап: сохраняем двух лучших, остальных создаём скрещиванием
+        # родителей из верхней половины популяции и случайной мутацией потомка.
         population.sort(key=fitness)
         next_population = population[:2]
         while len(next_population) < population_size:
@@ -327,25 +359,31 @@ def genetic_annealing_route(
 
     current = min(population, key=fitness)
     best = current
+    # Отжиг стартует с лучшего генома после эволюции, а не с новой популяции.
     temperature = max(1.0, fitness(current) * 0.1)
     for _ in range(annealing_steps):
         candidate = mutate(current)
         difference = fitness(candidate) - fitness(current)
+        # Улучшение принимается всегда; ухудшение — иногда. Вероятность exp(-Δ/T)
+        # постепенно падает вместе с температурой и помогает выходить из локальных минимумов.
         if difference < 0 or rng.random() < math.exp(
             -difference / max(temperature, 1e-12)
         ):
             current = candidate
         if fitness(current) < fitness(best):
             best = current
+        # Геометрическое охлаждение снижает вероятность принять худший вариант.
         temperature *= 0.95
 
     route = decode(best)
     if route is None:
+        # Страховочный точный поиск нужен, если все генетические варианты оказались плохими.
         return shortest_route(terrain, start, goal)
     return route
 
 
 def _is_traversable_route(terrain: Terrain, route: list[Cell]) -> bool:
+    # Каждый соседний шаг должен быть разрешён сеткой, включая запрет срезания углов.
     return all(
         second in terrain.neighbors(first)
         for first, second in zip(route, route[1:])
@@ -368,6 +406,7 @@ def route_summary(
     distance = sum(
         terrain.edge_distance_m(first, second) for first, second in zip(route, route[1:])
     )
+    # Суммируем положительные и отрицательные перепады отдельно по рёбрам маршрута.
     ascent = 0.0
     descent = 0.0
     absolute_elevation_change = 0.0
@@ -382,6 +421,7 @@ def route_summary(
         absolute_elevation_change += abs(elevation_change)
         edge_distance = terrain.edge_distance_m(first, second)
         maximum_grade = max(maximum_grade, abs(elevation_change / edge_distance))
+    # Потенциальная энергия рассчитывается только для набора высоты: m·g·h.
     mgh_joules = body_mass_kg * 9.80665 * ascent
     average_grade = absolute_elevation_change / distance * 100 if distance else 0.0
     return {
@@ -598,7 +638,9 @@ def _parse_cell(value: str) -> Cell:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Поиск маршрутов по цифровой модели рельефа"
+    )
     parser.add_argument("dem", type=Path, nargs="?", help="OpenTopography GeoTIFF digital elevation model")
     parser.add_argument("--web", action="store_true", help="Launch the web interface")
     parser.add_argument("--host", default="127.0.0.1", help="Web server address")
