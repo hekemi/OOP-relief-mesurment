@@ -122,17 +122,24 @@
   <header>
     <div class="eyebrow">Лабораторная работа · анализ рельефа</div>
     <h1>Построение маршрута</h1>
-    <p>Загрузите цифровую модель рельефа, задайте начальную и конечную ячейки — система найдёт путь с минимальным временем прохождения.</p>
+    <p>Загрузите цифровую модель рельефа и задайте точки маршрута. Сравните точный поиск минимума времени с генетическим алгоритмом и отжигом.</p>
   </header>
   <div class="layout">
     <section class="card">
       <h2>Параметры расчёта</h2>
       <form id="route-form">
-        <label for="dem">Цифровая модель рельефа</label>
+        <label for="sample">Готовая ЦМР</label>
+        <select id="sample" name="sample">
+          <option value="aoraki-30m">Аораки / Маунт-Кук · около 30 м</option>
+          <option value="aoraki-1m">Аораки / Маунт-Кук · 1 м</option>
+          <option value="elbrus-30m">Эльбрус · около 30 м</option>
+          <option value="">Загрузить свой GeoTIFF…</option>
+        </select>
+        <button id="sample-button" class="secondary" type="button">Загрузить выбранную ЦМР</button>
+        <a id="sample-download" class="hint" href="/sample-dem/aoraki-30m">Скачать выбранный GeoTIFF</a>
+        <label for="dem">Или выбрать свой GeoTIFF</label>
         <input id="dem" name="dem" type="file" accept=".tif,.tiff">
         <p class="hint">Файл GeoTIFF с заданной системой координат, до 256 МБ.</p>
-        <button id="sample-button" class="secondary" type="button">Загрузить пример: Эльбрус</button>
-        <a class="hint" href="/sample-dem">Скачать GeoTIFF примера</a>
         <div class="grid-fields">
           <div>
             <label for="start">Старт: строка, столбец</label>
@@ -152,7 +159,7 @@
         <input id="mass" name="mass" type="number" min="0.1" step="any" value="70" required>
         <label for="method">Алгоритм поиска</label>
         <select id="method" name="method">
-          <option value="dijkstra">Дейкстра — точный поиск</option>
+          <option value="astar">А* — точный поиск минимума времени</option>
           <option value="genetic-annealing">Генетический алгоритм + отжиг</option>
         </select>
         <label for="seed">Seed для генетического алгоритма</label>
@@ -167,9 +174,13 @@
       <div class="metrics hidden" id="metrics">
         <div class="metric"><span>Расстояние</span><strong id="distance"></strong></div>
         <div class="metric"><span>Время в пути</span><strong id="time"></strong></div>
-        <div class="metric"><span>Расход энергии</span><strong id="calories"></strong></div>
+        <div class="metric"><span>Оценка расхода энергии</span><strong id="calories"></strong></div>
+        <div class="metric"><span>Набор / сброс высоты</span><strong id="ascent"></strong></div>
+        <div class="metric"><span>Средний / макс. уклон</span><strong id="grade"></strong></div>
+        <div class="metric"><span>mgh — потенциальная энергия</span><strong id="mgh"></strong></div>
         <div class="metric"><span>Ячеек в маршруте</span><strong id="cells"></strong></div>
       </div>
+      <button id="elevation-download" class="secondary" type="button" disabled>Скачать полную таблицу высот CSV</button>
       <canvas class="map" id="map" aria-label="Рельеф: нажмите, чтобы выбрать старт или финиш"></canvas>
       <div class="map-legend">
         <span><i class="dot" style="background:#218838"></i>Старт</span>
@@ -189,21 +200,34 @@ const mapHint = document.querySelector("#map-hint");
 const metrics = document.querySelector("#metrics");
 const startInput = document.querySelector("#start");
 const goalInput = document.querySelector("#goal");
+const sampleSelect = document.querySelector("#sample");
+const elevationDownload = document.querySelector("#elevation-download");
+const sampleDownload = document.querySelector("#sample-download");
 let terrainPreview = null;
 let routePayload = null;
 let selectedPoint = "start";
-let useSample = false;
 
 document.querySelector("#sample-button").addEventListener("click", () => {
-  useSample = true;
   demInput.value = "";
-  loadPreview(null, true);
+  if (!sampleSelect.value) {
+    message.className = "message error";
+    message.textContent = "Выберите готовую ЦМР или загрузите свой GeoTIFF.";
+    return;
+  }
+  loadPreview(null, sampleSelect.value);
 });
 demInput.addEventListener("change", () => {
   const file = demInput.files[0];
   if (!file) return;
-  useSample = false;
-  loadPreview(file, false);
+  sampleSelect.value = "";
+  sampleDownload.href = "#";
+  sampleDownload.hidden = true;
+  loadPreview(file, "");
+});
+sampleSelect.addEventListener("change", () => {
+  const sample = sampleSelect.value;
+  sampleDownload.href = sample ? `/sample-dem/${sample}` : "#";
+  sampleDownload.hidden = !sample;
 });
 document.querySelector("#select-start").addEventListener("click", () => setSelectedPoint("start"));
 document.querySelector("#select-goal").addEventListener("click", () => setSelectedPoint("goal"));
@@ -219,7 +243,7 @@ function setSelectedPoint(point) {
 
 async function loadPreview(file, sample) {
   const data = new FormData();
-  if (sample) data.set("sample", "true");
+  if (sample) data.set("sample", sample);
   else data.set("dem", file);
   button.disabled = true;
   terrainPreview = null;
@@ -236,13 +260,15 @@ async function loadPreview(file, sample) {
     if (!response.ok) throw new Error(payload.error || "Не удалось загрузить рельеф.");
     terrainPreview = payload;
     drawMap();
+    elevationDownload.disabled = false;
     button.disabled = false;
     message.textContent = "Рельеф готов. Выберите старт и финиш кликом по изображению.";
-    mapHint.textContent = `Сетка ${payload.grid_shape[0]} × ${payload.grid_shape[1]} · выберите ${selectedPoint === "start" ? "стартовую" : "конечную"} точку на карте.`;
+    mapHint.textContent = `Сетка ${payload.grid_shape[0]} × ${payload.grid_shape[1]} · шаг около ${payload.cell_size_m.map((size) => size.toFixed(1)).join(" × ")} м · выберите ${selectedPoint === "start" ? "стартовую" : "конечную"} точку.`;
   } catch (error) {
     message.className = "message error";
     message.textContent = error.message;
     mapHint.textContent = "Не удалось загрузить рельеф.";
+    elevationDownload.disabled = true;
   }
 }
 
@@ -374,10 +400,6 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!terrainPreview) return;
   const data = new FormData(form);
-  if (useSample) {
-    data.delete("dem");
-    data.set("sample", "true");
-  }
   button.disabled = true;
   message.className = "message";
   message.textContent = "Загружаю модель и рассчитываю маршрут…";
@@ -394,9 +416,12 @@ form.addEventListener("submit", async (event) => {
     const seconds = total % 60;
     document.querySelector("#time").textContent = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     document.querySelector("#calories").textContent = `${payload.calories_kcal.toFixed(1)} ккал`;
+    document.querySelector("#ascent").textContent = `+${payload.ascent_m.toFixed(1)} м / −${payload.descent_m.toFixed(1)} м`;
+    document.querySelector("#grade").textContent = `${payload.average_grade_percent.toFixed(1)}% / ${payload.maximum_grade_percent.toFixed(1)}%`;
+    document.querySelector("#mgh").textContent = `${payload.mgh_joules.toLocaleString("ru-RU", {maximumFractionDigits: 0})} Дж · ${payload.mgh_kcal.toFixed(2)} ккал`;
     document.querySelector("#cells").textContent = payload.cells_in_route.toLocaleString("ru-RU");
     drawMap();
-    const csv = ["row,col,elevation_m", ...payload.route.map(([row, col, elevation]) => `${row},${col},${elevation ?? ""}`)].join("\n");
+    const csv = ["row,col,elevation_m,grade_percent", ...payload.route.map(([row, col, elevation, grade]) => `${row},${col},${elevation ?? ""},${grade ?? ""}`)].join("\n");
     const link = document.querySelector("#download");
     if (link.dataset.url) URL.revokeObjectURL(link.dataset.url);
     link.dataset.url = URL.createObjectURL(new Blob(["\ufeff" + csv], {type: "text/csv;charset=utf-8"}));
@@ -408,6 +433,35 @@ form.addEventListener("submit", async (event) => {
     message.textContent = error.message;
   } finally {
     button.disabled = false;
+  }
+});
+
+elevationDownload.addEventListener("click", async () => {
+  if (!terrainPreview) return;
+  const data = new FormData(form);
+  if (sampleSelect.value) data.delete("dem");
+  elevationDownload.disabled = true;
+  message.className = "message";
+  message.textContent = "Формирую полную таблицу высот…";
+  try {
+    const response = await fetch("/api/elevation-table", { method: "POST", body: data });
+    if (!response.ok) {
+      const payload = await response.json();
+      throw new Error(payload.error || "Не удалось выгрузить таблицу высот.");
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${sampleSelect.value || "uploaded-dem"}-elevations.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    message.textContent = "Таблица высот скачана.";
+  } catch (error) {
+    message.className = "message error";
+    message.textContent = error.message;
+  } finally {
+    elevationDownload.disabled = false;
   }
 });
 </script>

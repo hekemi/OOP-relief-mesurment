@@ -21,7 +21,7 @@ class TerrainLabTests(unittest.TestCase):
             cell_height_m=2.0,
         )
 
-    def test_dijkstra_avoids_nodata_and_returns_connected_route(self):
+    def test_astar_avoids_nodata_and_returns_connected_route(self):
         route = shortest_route(self.terrain, (0, 0), (0, 2))
         self.assertEqual(route[0], (0, 0))
         self.assertEqual(route[-1], (0, 2))
@@ -45,11 +45,16 @@ class TerrainLabTests(unittest.TestCase):
         self.assertEqual(route[-1], (0, 2))
         self.assertTrue(all(self.terrain.valid(cell) for cell in route))
 
-    def test_route_summary_reports_distance_time_and_calories(self):
+    def test_route_summary_reports_distance_time_grade_and_energy(self):
         summary = route_summary(self.terrain, [(0, 0), (0, 1), (0, 2)], 70)
         self.assertEqual(summary["distance_m"], 4.0)
         self.assertGreater(summary["time_seconds"], 0)
         self.assertGreater(summary["calories_kcal"], 0)
+        self.assertEqual(summary["ascent_m"], 2.0)
+        self.assertEqual(summary["descent_m"], 0.0)
+        self.assertEqual(summary["average_grade_percent"], 50.0)
+        self.assertAlmostEqual(summary["mgh_joules"], 70 * 9.80665 * 2)
+        self.assertAlmostEqual(summary["mgh_kcal"], summary["mgh_joules"] / 4184)
         self.assertEqual(summary["cells_in_route"], 3)
 
     def test_route_summary_rejects_non_finite_body_mass(self):

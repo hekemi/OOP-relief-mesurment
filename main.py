@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import heapq
+import io
 import json
 import math
 import random
@@ -13,6 +14,7 @@ from typing import TypeAlias
 
 Cell: TypeAlias = tuple[int, int]
 EARTH_RADIUS_M = 6_371_000.0
+MAX_WALKING_SPEED_MPS = 6.0 / 3.6
 
 
 @dataclass(frozen=True)
@@ -161,26 +163,33 @@ class Terrain:
 
 
 def shortest_route(terrain: Terrain, start: Cell, goal: Cell) -> list[Cell]:
-    """Use Dijkstra's algorithm to find the minimum-time route."""
+    """Find a minimum-time route with A* and an admissible distance heuristic."""
     _validate_endpoints(terrain, start, goal)
-    distances = {start: 0.0}
+    if start == goal:
+        return [start]
+
+    elapsed_times = {start: 0.0}
     previous: dict[Cell, Cell] = {}
-    queue = [(0.0, start)]
+    queue = [(terrain.edge_distance_m(start, goal) / MAX_WALKING_SPEED_MPS, 0.0, start)]
 
     while queue:
-        elapsed, cell = heapq.heappop(queue)
-        if elapsed != distances.get(cell):
+        _, elapsed, cell = heapq.heappop(queue)
+        if elapsed != elapsed_times.get(cell):
             continue
         if cell == goal:
             break
         for neighbor in terrain.neighbors(cell):
             candidate = elapsed + terrain.edge_time_seconds(cell, neighbor)
-            if candidate < distances.get(neighbor, math.inf):
-                distances[neighbor] = candidate
+            if candidate < elapsed_times.get(neighbor, math.inf):
+                elapsed_times[neighbor] = candidate
                 previous[neighbor] = cell
-                heapq.heappush(queue, (candidate, neighbor))
+                estimate = (
+                    terrain.edge_distance_m(neighbor, goal)
+                    / MAX_WALKING_SPEED_MPS
+                )
+                heapq.heappush(queue, (candidate + estimate, candidate, neighbor))
 
-    if goal not in distances:
+    if goal not in elapsed_times:
         raise ValueError("No traversable route connects start and goal")
     route = [goal]
     while route[-1] != start:
@@ -193,38 +202,59 @@ def genetic_annealing_route(
     start: Cell,
     goal: Cell,
     *,
-    population_size: int = 20,
-    generations: int = 30,
-    annealing_steps: int = 50,
+    population_size: int = 12,
+    generations: int = 12,
+    annealing_steps: int = 20,
     seed: int | None = None,
 ) -> list[Cell]:
-    """Optimize routes with waypoint-based genetic search and annealing."""
+    """Optimize waypoint routes with genetic search and simulated annealing."""
     _validate_endpoints(terrain, start, goal)
     if population_size < 4:
         raise ValueError("population_size must be at least 4")
     if generations < 0 or annealing_steps < 0:
         raise ValueError("generations and annealing_steps cannot be negative")
+    if start == goal:
+        return [start]
 
     rng = random.Random(seed)
-    passable = [
-        (row, col)
-        for row in range(terrain.shape[0])
-        for col in range(terrain.shape[1])
-        if terrain.valid((row, col)) and (row, col) not in (start, goal)
-    ]
+    rows, cols = terrain.shape
+    margin = max(2, max(rows, cols) // 4)
+    min_row = max(0, min(start[0], goal[0]) - margin)
+    max_row = min(rows - 1, max(start[0], goal[0]) + margin)
+    min_col = max(0, min(start[1], goal[1]) - margin)
+    max_col = min(cols - 1, max(start[1], goal[1]) + margin)
     route_cache: dict[tuple[Cell, ...], list[Cell] | None] = {}
     fitness_cache: dict[tuple[Cell, ...], float] = {}
 
+    def raster_line(first: Cell, second: Cell) -> list[Cell]:
+        row, col = first
+        goal_row, goal_col = second
+        delta_row, delta_col = abs(goal_row - row), abs(goal_col - col)
+        step_row = 1 if row < goal_row else -1
+        step_col = 1 if col < goal_col else -1
+        error = delta_col - delta_row
+        cells = [first]
+        while (row, col) != second:
+            doubled_error = 2 * error
+            if doubled_error > -delta_row:
+                error -= delta_row
+                col += step_col
+            if doubled_error < delta_col:
+                error += delta_col
+                row += step_row
+            cells.append((row, col))
+        return cells
+
     def decode(waypoints: tuple[Cell, ...]) -> list[Cell] | None:
         if waypoints not in route_cache:
-            cells = (start, *waypoints, goal)
             route: list[Cell] = []
-            try:
-                for first, second in zip(cells, cells[1:]):
-                    segment = shortest_route(terrain, first, second)
-                    route.extend(segment if not route else segment[1:])
-            except ValueError:
-                route_cache[waypoints] = None
+            checkpoints = (start, *waypoints, goal)
+            for first, second in zip(checkpoints, checkpoints[1:]):
+                segment = raster_line(first, second)
+                if not _is_traversable_route(terrain, segment):
+                    route_cache[waypoints] = None
+                    break
+                route.extend(segment if not route else segment[1:])
             else:
                 route_cache[waypoints] = route
         return route_cache[waypoints]
@@ -242,28 +272,45 @@ def genetic_annealing_route(
             )
         return fitness_cache[waypoints]
 
-    def random_genome() -> tuple[Cell, ...]:
-        if not passable:
-            return ()
-        count = rng.randint(1, min(4, len(passable)))
-        return tuple(rng.sample(passable, count))
+    def random_waypoint(existing: tuple[Cell, ...]) -> Cell | None:
+        for _ in range(100):
+            candidate = (
+                rng.randint(min_row, max_row),
+                rng.randint(min_col, max_col),
+            )
+            if (
+                candidate not in existing
+                and candidate not in (start, goal)
+                and terrain.valid(candidate)
+            ):
+                return candidate
+        return None
 
-    def mutate(genome: tuple[Cell, ...]) -> tuple[Cell, ...]:
-        changed = list(genome)
+    def random_genome() -> tuple[Cell, ...]:
+        waypoints: list[Cell] = []
+        for _ in range(rng.randint(1, 3)):
+            candidate = random_waypoint(tuple(waypoints))
+            if candidate is None:
+                break
+            waypoints.append(candidate)
+        return tuple(waypoints)
+
+    def mutate(waypoints: tuple[Cell, ...]) -> tuple[Cell, ...]:
+        changed = list(waypoints)
         operation = rng.choice(("insert", "replace", "remove"))
-        available = [cell for cell in passable if cell not in changed]
-        if operation == "insert" and available and len(changed) < 6:
-            changed.insert(rng.randrange(len(changed) + 1), rng.choice(available))
-        elif operation == "replace" and changed and available:
-            changed[rng.randrange(len(changed))] = rng.choice(available)
+        if operation == "insert" and len(changed) < 5:
+            candidate = random_waypoint(tuple(changed))
+            if candidate is not None:
+                changed.insert(rng.randrange(len(changed) + 1), candidate)
+        elif operation == "replace" and changed:
+            candidate = random_waypoint(tuple(changed))
+            if candidate is not None:
+                changed[rng.randrange(len(changed))] = candidate
         elif operation == "remove" and changed:
             changed.pop(rng.randrange(len(changed)))
         return tuple(changed)
 
-    population = [random_genome() for _ in range(population_size)]
-
-    def best_genome(genomes: list[tuple[Cell, ...]]) -> tuple[Cell, ...]:
-        return min(genomes, key=fitness)
+    population = [()] + [random_genome() for _ in range(population_size - 1)]
 
     for _ in range(generations):
         population.sort(key=fitness)
@@ -278,10 +325,10 @@ def genetic_annealing_route(
             next_population.append(child)
         population = next_population
 
-    current = best_genome(population)
+    current = min(population, key=fitness)
     best = current
     temperature = max(1.0, fitness(current) * 0.1)
-    for step in range(annealing_steps):
+    for _ in range(annealing_steps):
         candidate = mutate(current)
         difference = fitness(candidate) - fitness(current)
         if difference < 0 or rng.random() < math.exp(
@@ -296,6 +343,13 @@ def genetic_annealing_route(
     if route is None:
         return shortest_route(terrain, start, goal)
     return route
+
+
+def _is_traversable_route(terrain: Terrain, route: list[Cell]) -> bool:
+    return all(
+        second in terrain.neighbors(first)
+        for first, second in zip(route, route[1:])
+    )
 
 
 def route_summary(
@@ -314,10 +368,32 @@ def route_summary(
     distance = sum(
         terrain.edge_distance_m(first, second) for first, second in zip(route, route[1:])
     )
+    ascent = 0.0
+    descent = 0.0
+    absolute_elevation_change = 0.0
+    maximum_grade = 0.0
+    for first, second in zip(route, route[1:]):
+        first_elevation = terrain.elevations[first[0]][first[1]]
+        second_elevation = terrain.elevations[second[0]][second[1]]
+        assert first_elevation is not None and second_elevation is not None
+        elevation_change = second_elevation - first_elevation
+        ascent += max(0.0, elevation_change)
+        descent += max(0.0, -elevation_change)
+        absolute_elevation_change += abs(elevation_change)
+        edge_distance = terrain.edge_distance_m(first, second)
+        maximum_grade = max(maximum_grade, abs(elevation_change / edge_distance))
+    mgh_joules = body_mass_kg * 9.80665 * ascent
+    average_grade = absolute_elevation_change / distance * 100 if distance else 0.0
     return {
         "distance_m": distance,
         "time_seconds": elapsed,
         "calories_kcal": calories,
+        "ascent_m": ascent,
+        "descent_m": descent,
+        "average_grade_percent": average_grade,
+        "maximum_grade_percent": maximum_grade * 100,
+        "mgh_joules": mgh_joules,
+        "mgh_kcal": mgh_joules / 4184.0,
         "cells_in_route": len(route),
     }
 
@@ -333,13 +409,21 @@ def create_web_app():
 
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 256 * 1024 * 1024
-    sample_dem_path = Path(__file__).parent / "data" / "elbrus_srtmgl1.tif"
+    data_directory = Path(__file__).parent / "data"
+    sample_dems = {
+        "aoraki-30m": data_directory / "aoraki_srtmgl1_30m.tif",
+        "aoraki-1m": data_directory / "aoraki_linz_1m.tif",
+        "elbrus-30m": data_directory / "elbrus_srtmgl1.tif",
+    }
 
-    def load_terrain(uploaded_file, use_sample: bool) -> Terrain:
-        if use_sample:
-            if not sample_dem_path.is_file():
-                raise ValueError("Пример ЦМР не найден в папке data.")
-            return Terrain.from_geotiff(sample_dem_path)
+    def load_terrain(uploaded_file, sample_name: str) -> Terrain:
+        if sample_name:
+            sample_path = sample_dems.get(sample_name)
+            if sample_path is None:
+                raise ValueError("Выберите допустимую демонстрационную ЦМР.")
+            if not sample_path.is_file():
+                raise ValueError(f"Демонстрационная ЦМР {sample_name} не найдена.")
+            return Terrain.from_geotiff(sample_path)
         if uploaded_file is None or not uploaded_file.filename:
             raise ValueError("Выберите GeoTIFF.")
         suffix = Path(uploaded_file.filename).suffix.lower()
@@ -360,11 +444,12 @@ def create_web_app():
     def index():
         return render_template("index.html")
 
-    @app.get("/sample-dem")
-    def download_sample_dem():
-        if not sample_dem_path.is_file():
-            return jsonify(error="Пример ЦМР не найден в папке data."), 404
-        return send_file(sample_dem_path, as_attachment=True)
+    @app.get("/sample-dem/<sample_name>")
+    def download_sample_dem(sample_name: str):
+        sample_path = sample_dems.get(sample_name)
+        if sample_path is None or not sample_path.is_file():
+            return jsonify(error="Демонстрационная ЦМР не найдена."), 404
+        return send_file(sample_path, as_attachment=True)
 
     @app.errorhandler(413)
     def request_too_large(_):
@@ -375,7 +460,7 @@ def create_web_app():
         try:
             terrain = load_terrain(
                 request.files.get("dem"),
-                request.form.get("sample") == "true",
+                request.form.get("sample", ""),
             )
             elevations = [
                 value
@@ -404,9 +489,34 @@ def create_web_app():
             return jsonify(error=str(error)), 400
         return jsonify(
             grid_shape=terrain.shape,
+            cell_size_m=[terrain.cell_height_m, terrain.cell_width_m],
             preview=preview,
             min_elevation=min(elevations),
             max_elevation=max(elevations),
+        )
+
+    @app.post("/api/elevation-table")
+    def download_elevation_table():
+        try:
+            terrain = load_terrain(
+                request.files.get("dem"),
+                request.form.get("sample", ""),
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            return jsonify(error=str(error)), 400
+
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(("row", "col", "elevation_m"))
+        for row, values in enumerate(terrain.elevations):
+            for col, elevation in enumerate(values):
+                writer.writerow((row, col, "" if elevation is None else elevation))
+        filename = f"{request.form.get('sample') or 'uploaded-dem'}-elevations.csv"
+        return send_file(
+            io.BytesIO(output.getvalue().encode("utf-8-sig")),
+            mimetype="text/csv",
+            as_attachment=True,
+            download_name=filename,
         )
 
     @app.post("/api/route")
@@ -415,10 +525,10 @@ def create_web_app():
             start = _parse_cell(request.form.get("start", ""))
             goal = _parse_cell(request.form.get("goal", ""))
             mass = float(request.form.get("mass", ""))
-            method = request.form.get("method", "dijkstra")
+            method = request.form.get("method", "astar")
             seed_text = request.form.get("seed", "").strip()
             seed = int(seed_text) if seed_text else None
-            if method not in ("dijkstra", "genetic-annealing"):
+            if method not in ("astar", "genetic-annealing"):
                 raise ValueError("Выберите допустимый алгоритм поиска.")
         except (ValueError, argparse.ArgumentTypeError) as error:
             return jsonify(error=str(error)), 400
@@ -426,9 +536,9 @@ def create_web_app():
         try:
             terrain = load_terrain(
                 request.files.get("dem"),
-                request.form.get("sample") == "true",
+                request.form.get("sample", ""),
             )
-            if method == "dijkstra":
+            if method == "astar":
                 route = shortest_route(terrain, start, goal)
             else:
                 route = genetic_annealing_route(
@@ -438,15 +548,28 @@ def create_web_app():
         except (OSError, ValueError, RuntimeError) as error:
             return jsonify(error=str(error)), 400
 
+        route_points = []
+        for index, (row, col) in enumerate(route):
+            elevation = terrain.elevations[row][col]
+            assert elevation is not None
+            grade = None
+            if index < len(route) - 1:
+                next_cell = route[index + 1]
+                next_elevation = terrain.elevations[next_cell[0]][next_cell[1]]
+                assert next_elevation is not None
+                grade = (
+                    (next_elevation - elevation)
+                    / terrain.edge_distance_m((row, col), next_cell)
+                    * 100
+                )
+            route_points.append([row, col, elevation, grade])
+
         return jsonify(
             method=method,
             grid_shape=terrain.shape,
             start=start,
             goal=goal,
-            route=[
-                [row, col, terrain.elevations[row][col]]
-                for row, col in route
-            ],
+            route=route_points,
             **summary,
         )
 
@@ -484,8 +607,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--goal", type=_parse_cell, help="Goal grid cell: row,col")
     parser.add_argument(
         "--method",
-        choices=("dijkstra", "genetic-annealing"),
-        default="dijkstra",
+        choices=("astar", "genetic-annealing"),
+        default="astar",
     )
     parser.add_argument("--mass-kg", type=float, default=70.0)
     parser.add_argument("--seed", type=int)
@@ -523,9 +646,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.output:
             with args.output.open("w", newline="", encoding="utf-8") as file:
                 writer = csv.writer(file)
-                writer.writerow(("row", "col", "elevation_m"))
-                for row, col in route:
-                    writer.writerow((row, col, terrain.elevations[row][col]))
+                writer.writerow(("row", "col", "elevation_m", "grade_percent"))
+                for index, (row, col) in enumerate(route):
+                    grade = ""
+                    if index < len(route) - 1:
+                        next_cell = route[index + 1]
+                        first_elevation = terrain.elevations[row][col]
+                        next_elevation = terrain.elevations[next_cell[0]][next_cell[1]]
+                        assert first_elevation is not None and next_elevation is not None
+                        grade = (
+                            (next_elevation - first_elevation)
+                            / terrain.edge_distance_m((row, col), next_cell)
+                            * 100
+                        )
+                    writer.writerow((row, col, terrain.elevations[row][col], grade))
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
     return 0
